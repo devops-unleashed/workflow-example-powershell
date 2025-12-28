@@ -1,0 +1,36 @@
+name: PowerShell Version Demo
+
+on:
+  workflow_dispatch:  # Allows manual triggering
+
+jobs:
+  show-powershell-versions:
+    runs-on: windows-latest  # Windows runner is required for both shells to be available
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show PowerShell Core (pwsh) version
+        shell: pwsh
+        run: |
+          Write-Host "Running in pwsh (PowerShell 7+)"
+          $PSVersionTable.PSVersion
+
+      - name: Show Windows PowerShell (powershell) version
+        shell: powershell
+        run: |
+          Write-Host "Running in powershell (Windows PowerShell 5.1)"
+          $PSVersionTable.PSVersion
+
+      - name: Additional info for pwsh
+        shell: pwsh
+        run: |
+          Write-Host "Full PSVersionTable for pwsh:"
+          $PSVersionTable
+
+      - name: Additional info for powershell
+        shell: powershell
+        run: |
+          Write-Host "Full PSVersionTable for powershell:"
+          $PSVersionTable
