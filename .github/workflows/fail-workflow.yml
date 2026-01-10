@@ -1,0 +1,63 @@
+name: fail-workflow
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+
+  powershell-job:
+    name: Show PowerShell version on Linux
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Show PowerShell version & current time
+        shell: pwsh
+        run: |
+          Write-Host "PowerShell Core on ubuntu-latest" -ForegroundColor Green
+          $PSVersionTable | Format-List
+          Write-Host "`nCurrent time:"
+          Get-Date -Format "yyyy-MM-dd HH:mm:ss (UTC)"
+          Write-Host ""
+
+
+  failing-bash-job:
+    name: This job fails on purpose
+    runs-on: ubuntu-latest
+    needs: powershell-job
+
+    steps:
+      - name: Deliberately fail
+        shell: bash
+        run: |
+          echo "This job is supposed to fail..."
+          false
+
+  always-run-job:
+    name: Final job
+    runs-on: ubuntu-latest
+    needs: [powershell-job, failing-bash-job]
+
+    # This is the key line that makes it run even after failure
+    if: always()
+
+    steps:
+      - name: Show status of previous jobs
+        shell: bash
+        run: |
+          echo "Job statuses:"
+          echo "  powershell-job      → ${{ needs.powershell-job.result }}"
+          echo "  failing-bash-job    → ${{ needs.failing-bash-job.result }}"
+          echo ""
+          echo "This job status:    → ${{ job.status }}"
+
+      - name: Example – always running actions
+        shell: bash
+        run: |
+          echo "You can put here:"
+          echo "  • upload final artifacts"
+          echo "  • send failure/success notification"
+          echo "  • cleanup resources"
+          echo "  • create summary report"
+          echo "  • anything that must run regardless of previous results"
