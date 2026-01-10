@@ -1,0 +1,100 @@
+name: Analyze Workflows with Copilot - PowerShell Examples Repo
+
+on:
+  workflow_dispatch:
+
+jobs:
+  analyze-jobs:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read           # allows reading workflow runs & jobs
+
+    steps:
+      - name: Install jq (usually pre-installed, but just in case)
+        run: sudo apt-get update && sudo apt-get install -y jq
+
+      - name: Collect latest workflow run and all its jobs
+        id: collect
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}   # PAT with repo scope (classic or fine-grained)
+          REPO: devops-unleashed/workflow-example-powershell
+        run: |
+          # Get the very latest workflow run
+          latest_run=$(gh api \
+            -H "Accept: application/vnd.github+json" \
+            "/repos/$REPO/actions/runs?per_page=1" \
+            --jq '.workflow_runs[0]')
+
+          if [ -z "$latest_run" ] || [ "$latest_run" = "null" ]; then
+            echo "No workflow runs found!"
+            echo "SUMMARY=No recent workflow runs found in $REPO" >> $GITHUB_ENV
+            exit 0
+          fi
+
+          run_id=$(echo "$latest_run" | jq -r '.id')
+          run_name=$(echo "$latest_run" | jq -r '.name')
+          run_url=$(echo "$latest_run" | jq -r '.html_url')
+          overall_conclusion=$(echo "$latest_run" | jq -r '.conclusion')
+
+          echo "Latest run: $run_name"
+          echo "Run ID: $run_id"
+          echo "URL: $run_url"
+          echo "Overall conclusion: $overall_conclusion"
+
+          # Get ALL jobs from this specific run
+          jobs=$(gh api \
+            -H "Accept: application/vnd.github+json" \
+            "/repos/$REPO/actions/runs/$run_id/jobs" \
+            --jq '.jobs[] | "- **\(.name)** → \(.conclusion) \(.conclusion == "failure" ? "(\(.failure_reason?))" : "")"')
+
+          # Build nice markdown summary
+          summary="- Repository: **$REPO**  
+          Latest workflow run: **$run_name**  
+          Overall: **$overall_conclusion**  
+          URL: $run_url  
+
+          ### Jobs status:
+          $jobs"
+
+          echo "SUMMARY<<EOF" >> $GITHUB_ENV
+          echo "$summary" >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV
+
+      - name: Ask GitHub Copilot for analysis & decision
+        if: always()   # run even if previous step fails (e.g. no runs)
+        id: copilot
+        uses: github/copilot-action@v1   # official action (works in 2025–2026)
+        with:
+          prompt: |
+            You are a very strict DevOps guardian specialized in GitHub Actions monitoring.
+
+            Analyze this summary from the repository devops-unleashed/workflow-example-powershell
+            (example workflows for PowerShell in GitHub Actions):
+
+            ${{ env.SUMMARY }}
+
+            Rules (very strict):
+            1. Set should_notify = true if **ANY job** has conclusion: failure, cancelled, timed_out, action_required, or neutral
+            2. Only set should_notify = false when **ALL** jobs are success or skipped
+            3. Be concise, professional and clear
+            4. Use markdown in body for better readability (bold, lists, code blocks if needed)
+            5. Return **ONLY** valid JSON, nothing else:
+
+            {
+              "should_notify": true/false,
+              "title": "Short subject line for notification/email/slack",
+              "body": "Full notification message (markdown supported)"
+            }
+
+      - name: Show Copilot decision (for debugging)
+        run: |
+          echo "Copilot response:"
+          echo "${{ steps.copilot.outputs.response }}"
+          echo ""
+          echo "Raw JSON:"
+          echo "${{ steps.copilot.outputs.json }}"
+
+      # ── Example: send notification only when needed ─────────────────────
+      # You can replace this with slack, teams, email, etc.
+      - name: Send notification (empty)
