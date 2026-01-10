@@ -1,32 +1,9 @@
-name: Analyze Workflows with Copilot
-
-on:
-  workflow_dispatch:
-
-jobs:
-  analyze-jobs:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: read        # allows reading workflow runs & jobs
-
-    steps:
-      - name: Install jq (usually pre-installed, but just in case)
-        run: sudo apt-get update && sudo apt-get install -y jq
-
-      - name: Install GitHub Copilot CLI
-        run: |
-          npm install -g @github/copilot
-          # Quick smoke test
-          copilot --version || echo "Copilot CLI installation failed!"
-
       - name: Collect latest workflow run and all its jobs
         id: collect
         env:
-          GH_TOKEN: ${{ secrets.GH_PAT }}           # PAT with repo scope
+          GH_TOKEN: ${{ secrets.GH_PAT }}
           REPO: devops-unleashed/workflow-example-powershell
         run: |
-          # Get the very latest workflow run
           latest_run=$(gh api \
             -H "Accept: application/vnd.github+json" \
             "/repos/$REPO/actions/runs?per_page=1" \
@@ -41,20 +18,21 @@ jobs:
           run_id=$(echo "$latest_run" | jq -r '.id')
           run_name=$(echo "$latest_run" | jq -r '.name')
           run_url=$(echo "$latest_run" | jq -r '.html_url')
-          overall_conclusion=$(echo "$latest_run" | jq -r '.conclusion')
+          overall_conclusion=$(echo "$latest_run" | jq -r '.conclusion // "in_progress"')  # fallback if null
 
           echo "Latest run: $run_name"
           echo "Run ID: $run_id"
           echo "URL: $run_url"
           echo "Overall conclusion: $overall_conclusion"
 
-          # Get ALL jobs from this specific run
+          # FIXED: proper jq if-then-else for conditional suffix
           jobs=$(gh api \
             -H "Accept: application/vnd.github+json" \
             "/repos/$REPO/actions/runs/$run_id/jobs" \
-            --jq '.jobs[] | "- **\(.name)** → \(.conclusion) \(.conclusion == "failure" ? "(\(.failure_reason?))" : "")"')
+            --jq '.jobs[] | 
+                  "- **\(.name)** → \(.conclusion)" + 
+                  (if .conclusion == "failure" then " (\(.failure_reason // \"unknown\"))" else "" end)')
 
-          # Build nice markdown summary
           summary="- Repository: **$REPO**  
           Latest workflow run: **$run_name**  
           Overall: **$overall_conclusion**  
@@ -66,72 +44,3 @@ jobs:
           echo "SUMMARY<<EOF" >> $GITHUB_ENV
           echo "$summary" >> $GITHUB_ENV
           echo "EOF" >> $GITHUB_ENV
-
-      - name: Ask GitHub Copilot CLI for analysis & decision
-        if: always()   # run even if previous step fails (e.g. no runs)
-        id: copilot
-        env:
-          GH_TOKEN: ${{ secrets.GH_PAT }}
-        run: |
-          copilot_prompt="You are a very strict DevOps guardian specialized in GitHub Actions monitoring. Analyze this summary from the repository devops-unleashed/workflow-example-powershell (example workflows for PowerShell in GitHub Actions):
-
-          ${{ env.SUMMARY }}
-
-          Rules (very strict):
-          1. Set should_notify = true if **ANY job** has conclusion: failure, cancelled, timed_out, action_required, or neutral
-          2. Only set should_notify = false when **ALL** jobs are success or skipped
-          3. Be concise, professional and clear
-          4. Use markdown in body for better readability (bold, lists, code blocks if needed)
-          5. Return **ONLY** valid JSON, nothing else:
-          {
-            \"should_notify\": true/false,
-            \"title\": \"Short subject line for notification/email/slack\",
-            \"body\": \"Full notification message (markdown supported)\"
-          }"
-
-          # ── Call modern Copilot CLI (programmatic mode) ──
-          response=$(copilot -p "$copilot_prompt" --allow-tool shell 2>&1 || echo '{"should_notify":true,"title":"Copilot CLI Error","body":"Failed to get response from Copilot CLI"}')
-
-          # Try to extract clean JSON (Copilot CLI sometimes adds prefix text)
-          json_response=$(echo "$response" | grep -oP '\{.*\}' -m 1 || echo "")
-
-          if [ -z "$json_response" ]; then
-            echo "Failed to parse clean JSON from Copilot CLI → using fallback"
-            json_response='{"should_notify": true, "title": "Workflow Analysis Failed", "body": "Could not get valid JSON from Copilot analysis"}'
-          fi
-
-          echo "raw_response<<EOF" >> $GITHUB_OUTPUT
-          echo "$response" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
-
-          echo "json<<EOF" >> $GITHUB_OUTPUT
-          echo "$json_response" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
-
-      - name: Show Copilot decision (for debugging)
-        run: |
-          echo "Copilot raw response:"
-          echo "${{ steps.copilot.outputs.raw_response }}"
-          echo ""
-          echo "Extracted JSON:"
-          echo "${{ steps.copilot.outputs.json }}"
-
-      - name: Parse and act on decision
-        id: decision
-        run: |
-          json_data='${{ steps.copilot.outputs.json }}'
-
-          should_notify=$(echo "$json_data" | jq -r '.should_notify // false')
-          title=$(echo "$json_data" | jq -r '.title // "Workflow Analysis"')
-          body=$(echo "$json_data" | jq -r '.body // "No details available"')
-
-          echo "should_notify=$should_notify" >> $GITHUB_OUTPUT
-          echo "title=$title" >> $GITHUB_OUTPUT
-          echo "body<<EOF" >> $GITHUB_OUTPUT
-          echo "$body" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
-
-      # ── Example: send notification only when needed ─────────────────────
-      # - name: Send Slack/Teams/Email notification
-      #   if: steps.decision.outputs.should_notify == 'true'
-      #   ...
