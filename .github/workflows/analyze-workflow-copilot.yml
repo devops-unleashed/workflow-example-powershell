@@ -48,13 +48,13 @@ jobs:
           echo "URL: $run_url"
           echo "Overall conclusion: $overall_conclusion"
 
-          # FIXED: proper jq if-then-else syntax
+          # FIXED: Use single quotes around jq program + correct escaping inside
           jobs=$(gh api \
             -H "Accept: application/vnd.github+json" \
             "/repos/$REPO/actions/runs/$run_id/jobs" \
             --jq '.jobs[] | 
                   "- **\(.name)** → \(.conclusion)" + 
-                  (if .conclusion == "failure" then " (\(.failure_reason // \"unknown\"))" else "" end)')
+                  (if .conclusion == "failure" then " (\(.failure_reason // "unknown"))" else "" end)')
 
           # Build nice markdown summary
           summary="- Repository: **$REPO**  
@@ -91,4 +91,53 @@ jobs:
             \"body\": \"Full notification message (markdown supported)\"
           }"
 
-          # Call modern Cop
+          # Call modern Copilot CLI (programmatic mode)
+          response=$(copilot -p "$copilot_prompt" --allow-tool shell 2>&1 || echo '{"should_notify":true,"title":"Copilot CLI Error","body":"Failed to get response from Copilot CLI"}')
+
+          # Try to extract clean JSON (in case CLI adds extra text)
+          json_response=$(echo "$response" | grep -oP '\{.*\}' -m 1 || echo "")
+
+          if [ -z "$json_response" ]; then
+            echo "Failed to parse clean JSON from Copilot CLI → using fallback"
+            json_response='{"should_notify": true, "title": "Workflow Analysis Failed", "body": "Could not get valid JSON from Copilot analysis"}'
+          fi
+
+          echo "raw_response<<EOF" >> $GITHUB_OUTPUT
+          echo "$response" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+          echo "json<<EOF" >> $GITHUB_OUTPUT
+          echo "$json_response" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Show Copilot decision (for debugging)
+        run: |
+          echo "Copilot raw response:"
+          echo "${{ steps.copilot.outputs.raw_response }}"
+          echo ""
+          echo "Extracted JSON:"
+          echo "${{ steps.copilot.outputs.json }}"
+
+      - name: Parse and act on decision
+        id: decision
+        run: |
+          json_data='${{ steps.copilot.outputs.json }}'
+
+          should_notify=$(echo "$json_data" | jq -r '.should_notify // false')
+          title=$(echo "$json_data" | jq -r '.title // "Workflow Analysis"')
+          body=$(echo "$json_data" | jq -r '.body // "No details available"')
+
+          echo "should_notify=$should_notify" >> $GITHUB_OUTPUT
+          echo "title=$title" >> $GITHUB_OUTPUT
+          echo "body<<EOF" >> $GITHUB_OUTPUT
+          echo "$body" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      # Example: Conditional notification step (uncomment & customize as needed)
+      # - name: Send notification (example)
+      #   if: steps.decision.outputs.should_notify == 'true'
+      #   run: |
+      #     echo "Sending notification..."
+      #     echo "Title: ${{ steps.decision.outputs.title }}"
+      #     echo "Body: ${{ steps.decision.outputs.body }}"
+      #     # Add your Slack/Teams/email action here
